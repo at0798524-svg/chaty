@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chatly</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ===== 認証画面 ===== -->
+<section id="auth-view" class="view hidden">
+  <div class="auth-card">
+    <h1 class="logo">Chatly</h1>
+    <p class="sub">はじめに、アカウントを作成するかログインしてください。</p>
+    <p id="setup-warn" class="setup-warn hidden">
+      ⚠️ <code>supabase-config.js</code> にSupabaseの設定が入っていません。READMEの手順で設定してください。
+    </p>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="register">新規作成</button>
+      <button class="tab" data-tab="login">ログイン</button>
+    </div>
+
+    <!-- 新規作成 -->
+    <form id="register-form" class="form">
+      <label>ニックネーム（20文字まで）<input id="reg-name" maxlength="20" required autocomplete="nickname"></label>
+      <label>パスワード（6文字以上）<input id="reg-pass" type="password" minlength="6" required autocomplete="new-password"></label>
+      <p class="error" id="reg-error"></p>
+      <button class="btn primary" type="submit">アカウントを作成</button>
+    </form>
+
+    <!-- ログイン -->
+    <form id="login-form" class="form hidden">
+      <div id="last-account" class="last-account hidden">
+        <span class="small-label">前回ログインしていたアカウント</span>
+        <button type="button" id="last-account-btn" class="last-btn">
+          <span class="avatar" id="last-avatar"></span>
+          <span class="last-info"><strong id="last-name"></strong><small id="last-id"></small></span>
+          <span class="last-go">IDを入力 →</span>
+        </button>
+      </div>
+      <label>ID<input id="login-id" maxlength="6" required autocomplete="username" placeholder="例：A1B2C3"></label>
+      <label>パスワード<input id="login-pass" type="password" required autocomplete="current-password"></label>
+      <p class="error" id="login-error"></p>
+      <button class="btn primary" type="submit">ログイン</button>
+    </form>
+  </div>
+</section>
+
+<!-- ===== 登録完了ダイアログ ===== -->
+<div id="id-modal" class="modal hidden">
+  <div class="modal-box">
+    <h2>登録が完了しました 🎉</h2>
+    <p>あなたのIDはこちらです。<b>ログインに必要</b>なので必ずメモして、友達にも伝えましょう。</p>
+    <div class="id-display" id="new-id"></div>
+    <button class="btn primary" id="modal-ok">チャットを始める</button>
+  </div>
+</div>
+
+<!-- ===== アプリ画面 ===== -->
+<section id="app-view" class="view hidden">
+  <div class="layout" id="layout">
+
+    <!-- サイドバー -->
+    <aside class="sidebar">
+      <div class="side-head">
+        <span class="brand">Chatly</span>
+        <span class="avatar small" id="top-avatar"></span>
+        <span id="top-username" class="username"></span>
+        <button class="btn ghost" id="logout-btn">ログアウト</button>
+      </div>
+
+      <div class="side-tabs">
+        <button class="nav-btn active" data-side="chats">チャット</button>
+        <button class="nav-btn" data-side="friends">友達追加</button>
+      </div>
+
+      <!-- チャット一覧 -->
+      <div id="side-chats" class="side-body">
+        <div class="side-title"><span>ルーム</span><button id="add-room" class="icon-btn small" title="ルームを作成">＋</button></div>
+        <ul id="room-list" class="chat-list"></ul>
+        <div class="side-title"><span>トーク</span></div>
+        <ul id="chat-list" class="chat-list"></ul>
+        <p id="chat-empty" class="note pad hidden">まだトークがありません。「友達追加」から友達を追加しましょう。</p>
+      </div>
+
+      <!-- 友達追加・グループ作成 -->
+      <div id="side-friends" class="side-body hidden">
+        <div class="panel">
+          <h2>友達を検索</h2>
+          <form id="search-form" class="search-row">
+            <input id="search-input" placeholder="IDまたはニックネームで検索" required>
+            <button class="btn primary" type="submit">検索</button>
+          </form>
+          <p class="small-label" id="my-id-note"></p>
+          <ul id="search-results" class="result-list"></ul>
+        </div>
+
+        <div class="panel">
+          <h2>グループを作成</h2>
+          <form id="group-form" class="form">
+            <label>グループ名<input id="group-name" maxlength="30" required></label>
+            <span class="small-label">メンバーを選択（友達から）</span>
+            <ul id="group-members" class="member-list"></ul>
+            <p class="error" id="group-error"></p>
+            <button class="btn primary" type="submit">グループを作成</button>
+          </form>
+        </div>
+      </div>
+    </aside>
+
+    <!-- チャット画面 -->
+    <section class="chat-pane">
+      <div id="chat-placeholder" class="placeholder">左の一覧からチャットを選んでください 💬</div>
+
+      <div id="chat-view" class="chat-view hidden">
+        <header class="chat-head">
+          <button id="back-btn" class="icon-btn mobile-only" title="戻る">←</button>
+          <div class="chat-head-text">
+            <div id="chat-title" class="chat-title"></div>
+            <small id="chat-sub" class="muted"></small>
+          </div>
+        </header>
+
+        <div id="messages" class="messages"></div>
+
+        <div id="reply-bar" class="reply-bar hidden">
+          <div class="reply-text"><b id="reply-name"></b><span id="reply-preview"></span></div>
+          <button type="button" id="reply-cancel" class="icon-btn small" title="返信をやめる">✕</button>
+        </div>
+
+        <div id="stamp-panel" class="stamp-panel hidden"></div>
+
+        <div id="rec-bar" class="rec-bar hidden">
+          <span class="rec-dot">●</span> 録音中 <span id="rec-time">0:00</span>
+          <span class="spacer"></span>
+          <button type="button" class="btn ghost" id="rec-cancel">キャンセル</button>
+          <button type="button" class="btn primary" id="rec-send">送信</button>
+        </div>
+
+        <form id="composer" class="composer">
+          <button type="button" id="img-btn" class="icon-btn" title="画像を送る">🖼️</button>
+          <input type="file" id="img-input" accept="image/*" hidden>
+          <button type="button" id="stamp-btn" class="icon-btn" title="スタンプ">😊</button>
+          <button type="button" id="mic-btn" class="icon-btn" title="音声メッセージ">🎤</button>
+          <input id="msg-input" placeholder="メッセージを入力" autocomplete="off" maxlength="500">
+          <button class="btn primary" type="submit">送信</button>
+        </form>
+      </div>
+    </section>
+  </div>
+</section>
+
+<div id="lightbox" class="lightbox hidden"><img id="lightbox-img" alt="拡大画像"></div>
+
+<script type="module" src="script.js"></script>
+</body>
+</html>
