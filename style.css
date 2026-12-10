@@ -156,8 +156,12 @@ label { display: block; font-size: .85rem; color: var(--muted); }
 .chat-item:hover { background: var(--bg); }
 .chat-item.active { background: var(--bg); box-shadow: inset 3px 0 0 var(--primary); }
 .chat-body { flex: 1; min-width: 0; }
-.chat-name { font-weight: 700; display: flex; align-items: center; gap: 8px; }
-.chat-name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-name { font-weight: 700; display: flex; align-items: flex-start; gap: 8px; }
+.chat-name > span:first-child {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; min-width: 0;
+}
+.chat-name .badge { margin-top: 2px; }
 .badge {
   font-size: .7rem; font-weight: 600; background: var(--bg); color: var(--muted);
   border-radius: 6px; padding: 1px 7px; flex-shrink: 0;
@@ -190,8 +194,9 @@ label { display: block; font-size: .85rem; color: var(--muted); }
   display: flex; align-items: center; gap: 8px; padding: 10px 16px;
   background: var(--surface); border-bottom: 1px solid var(--border);
 }
-.chat-head-text { min-width: 0; }
-.chat-title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-head-text { min-width: 0; flex: 1; cursor: pointer; }
+.chat-head-text:hover #chat-sub { color: var(--primary); }
+.chat-title { font-weight: 700; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
 .mobile-only { display: none; }
 
 .messages {
@@ -300,3 +305,39 @@ label { display: block; font-size: .85rem; color: var(--muted); }
   .msg { max-width: 92%; }
   .username { display: none; }
 }
+
+/* ---- トーク検索 ---- */
+.search-box { position: sticky; top: 0; z-index: 2; background: var(--surface); padding: 10px 12px 6px; }
+.search-box input { margin-top: 0; padding: 9px 12px; }
+
+/* ---- 共通（追加） ---- */
+.btn.danger { background: var(--danger); color: #fff; }
+.btn.ghost.danger-text { color: var(--danger); }
+.btn.ghost.danger-text:hover { background: rgba(229, 72, 77, .1); }
+.badge.admin { background: rgba(79, 109, 245, .15); color: var(--primary); }
+
+/* ---- メンバー一覧（右側ドロワー） ---- */
+.drawer { position: fixed; inset: 0; z-index: 40; display: flex; justify-content: flex-end; }
+.drawer-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, .4); }
+.drawer-panel {
+  position: relative; width: 360px; max-width: 100%; height: 100%;
+  background: var(--surface); box-shadow: var(--shadow);
+  display: flex; flex-direction: column; min-height: 0;
+}
+.drawer-head { display: flex; align-items: flex-start; gap: 8px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.drawer-head-text { flex: 1; min-width: 0; }
+.drawer-title { font-weight: 700; overflow-wrap: anywhere; line-height: 1.35; }
+.member-rows { list-style: none; margin: 0; padding: 4px 0; flex: 1; overflow-y: auto; min-height: 0; }
+.member-row { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.member-row:last-child { border-bottom: 0; }
+.member-row .result-info strong { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.member-actions { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
+.member-actions .btn { padding: 4px 10px; font-size: .78rem; }
+.drawer-admin {
+  display: flex; flex-direction: column; gap: 8px; padding: 14px 16px;
+  border-top: 1px solid var(--border);
+}
+.drawer-admin .btn { padding: 8px 14px; }
+
+/* ---- DMヘッダーのブロックボタン ---- */
+#dm-block-btn { margin-left: auto; flex-shrink: 0; padding: 5px 12px; font-size: .8rem; }

@@ -89,6 +89,10 @@ let listChannel = null;  // 一覧のリアルタイム購読
 let msgChannel = null;   // メッセージのリアルタイム購読
 const msgCache = new Map();
 let autoStick = true;
+let blocks = [];            // ブロック中のユーザー [{ id, code, name }]
+let blockedIds = new Set();
+let searchQuery = '';       // トーク検索の入力
+let members = [];           // 開いているチャットのメンバー一覧
 
 /* =========================================================
    画面切り替え
@@ -222,14 +226,16 @@ async function enterApp(user) {
   localStorage.setItem(KEY.last, JSON.stringify({ code: me.code, name: me.name }));
   showApp();
   subscribeLists();
-  await Promise.all([loadFriends(), loadChats()]);
+  await Promise.all([loadFriends(), loadBlocks(), loadChats()]);
 }
 
 function teardown() {
   if (listChannel) { sb.removeChannel(listChannel); listChannel = null; }
   stopMessages();
   cancelRecording();
-  me = null; friends = []; chats = []; rooms = []; cur = null;
+  closeDrawer();
+  me = null; friends = []; chats = []; rooms = []; cur = null; members = [];
+  blocks = []; blockedIds = new Set();
   $('chat-view').classList.add('hidden');
   $('chat-placeholder').classList.remove('hidden');
   $('layout').classList.remove('chat-open');
@@ -246,17 +252,34 @@ async function loadFriends() {
   renderGroupMembers();
 }
 
-async function loadChats() {
-  const { data, error } = await sb.from('chats')
-    .select('id, type, name, last_message, updated_at, created_at, chat_members(user_id, profiles(name))');
+async function loadBlocks() {
+  const { data, error } = await sb.from('blocks')
+    .select('profiles!blocked_id(id, code, name)').eq('blocker_id', me.id);
   if (error) { console.error(error); return; }
-  const all = data.map(c => ({
+  blocks = data.map(r => r.profiles).filter(Boolean);
+  blockedIds = new Set(blocks.map(b => b.id));
+  renderBlockList();
+}
+
+async function loadChats() {
+  const cols = 'id, type, name, created_by, last_message, updated_at, created_at';
+  const [roomRes, talkRes] = await Promise.all([
+    sb.from('chats').select(cols).eq('type', 'room'),
+    sb.from('chats').select(cols + ', chat_members(user_id, profiles(name))').in('type', ['dm', 'group'])
+  ]);
+  if (roomRes.error || talkRes.error) { console.error(roomRes.error || talkRes.error); return; }
+  rooms = roomRes.data.map(c => ({ ...c, members: [] }));
+  chats = talkRes.data.map(c => ({
     ...c,
     members: (c.chat_members || []).map(m => ({ user_id: m.user_id, name: m.profiles?.name || '' }))
   }));
-  rooms = all.filter(c => c.type === 'room');
-  chats = all.filter(c => c.type !== 'room');
   renderChatLists();
+
+  // 開いていたチャットが削除された／入れなくなった場合は閉じる
+  if (cur && ![...rooms, ...chats].some(c => c.id === cur.id)) {
+    closeChat();
+    alert('このチャットは利用できなくなりました（削除された、または退出させられました）。');
+  }
 }
 
 let reloadTimer = null;
@@ -268,6 +291,10 @@ function subscribeLists() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'chats' }, reloadChatsSoon)
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_members', filter: `user_id=eq.${me.id}` }, reloadChatsSoon)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'friends', filter: `user_id=eq.${me.id}` }, loadFriends)
+    .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'chat_members' }, p => {
+      if (cur && p.old?.chat_id === cur.id) refreshMembers();
+      reloadChatsSoon();
+    })
     .subscribe();
 }
 
@@ -279,12 +306,27 @@ function chatTitle(c) {
   return c.name;
 }
 
+const norm = t => String(t || '').normalize('NFKC').toLowerCase();
+
+function isBlockedDm(c) {
+  if (c.type !== 'dm') return false;
+  const other = c.members.find(m => m.user_id !== me.id);
+  return !!other && blockedIds.has(other.user_id);
+}
+
+/* 検索：ルーム名・相手/グループ名・最後のメッセージが対象 */
+function matchesSearch(c) {
+  const q = norm(searchQuery.trim());
+  if (!q) return true;
+  return norm(chatTitle(c)).includes(q) || norm(c.last_message).includes(q);
+}
+
 function chatItemHtml(c) {
   const title = chatTitle(c);
   const badge = c.type === 'group' ? `<span class="badge">グループ・${c.members.length}人</span>` : '';
   const last = c.last_message || (c.type === 'room' ? 'ルームに参加しよう' : c.type === 'group' ? 'グループが作成されました' : 'チャットを始めましょう');
   return `
-    <li class="chat-item ${cur?.id === c.id ? 'active' : ''}" data-id="${esc(c.id)}">
+    <li class="chat-item ${cur?.id === c.id ? 'active' : ''}" data-id="${esc(c.id)}" title="${esc(title)}">
       <span class="avatar ${c.type === 'dm' ? '' : c.type}">${c.type === 'room' ? '#' : initial(title)}</span>
       <div class="chat-body">
         <div class="chat-name"><span>${esc(title)}</span>${badge}</div>
@@ -296,12 +338,17 @@ function chatItemHtml(c) {
 
 function renderChatLists() {
   if (!me) return;
-  const sortedRooms = [...rooms].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
-  const sortedChats = [...chats].sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
+  const searching = norm(searchQuery.trim()) !== '';
+  const sortedRooms = [...rooms].sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).filter(matchesSearch);
+  const visibleChats = chats.filter(c => !isBlockedDm(c)); // ブロック中の相手とのDMは一覧に出さない
+  const sortedChats = [...visibleChats].sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at)).filter(matchesSearch);
 
   $('room-list').innerHTML = sortedRooms.map(chatItemHtml).join('');
   $('chat-list').innerHTML = sortedChats.map(chatItemHtml).join('');
-  $('chat-empty').classList.toggle('hidden', sortedChats.length > 0);
+  $('room-title').classList.toggle('hidden', searching && !sortedRooms.length);
+  $('talk-title').classList.toggle('hidden', searching && !sortedChats.length);
+  $('chat-empty').classList.toggle('hidden', searching || visibleChats.length > 0);
+  $('search-empty').classList.toggle('hidden', !(searching && !sortedRooms.length && !sortedChats.length));
 
   document.querySelectorAll('#room-list .chat-item, #chat-list .chat-item').forEach(li =>
     li.addEventListener('click', () => {
@@ -311,14 +358,21 @@ function renderChatLists() {
 
   if (cur) {
     const c = [...rooms, ...chats].find(x => x.id === cur.id);
-    if (c) { cur.title = chatTitle(c); $('chat-title').textContent = cur.title; }
+    if (c) {
+      cur.title = chatTitle(c);
+      cur.ownerId = c.created_by || null;
+      $('chat-title').textContent = cur.title;
+      if (!$('member-drawer').classList.contains('hidden')) renderMemberDrawer();
+    }
   }
 }
+
+$('chat-search').addEventListener('input', e => { searchQuery = e.target.value; renderChatLists(); });
 
 $('add-room').addEventListener('click', async () => {
   const name = prompt('新しいルームの名前（20文字まで）');
   if (!name || !name.trim()) return;
-  const { error } = await sb.from('chats').insert({ type: 'room', name: name.trim().slice(0, 20), created_by: me.id });
+  const { error } = await sb.rpc('create_room', { room_name: name.trim().slice(0, 20) });
   if (error) { console.error(error); alert('ルームを作成できませんでした。'); return; }
   loadChats();
 });
@@ -332,11 +386,22 @@ function stopMessages() {
 }
 
 async function openChat(c) {
+  if (cur?.id === c.id) { $('layout').classList.add('chat-open'); return; }
+
+  // ルームは開いたときに自動でメンバーになる（キックされていると入れない）
+  if (c.type === 'room') {
+    const { error } = await sb.rpc('join_room', { cid: c.id });
+    if (error) { console.error(error); alert('このルームには入れません。'); reloadChatsSoon(); return; }
+  }
   $('layout').classList.add('chat-open');
-  if (cur?.id === c.id) return;
 
   stopMessages();
-  cur = { id: c.id, type: c.type, title: chatTitle(c) };
+  members = [];
+  closeDrawer();
+  cur = {
+    id: c.id, type: c.type, title: chatTitle(c), ownerId: c.created_by || null,
+    otherId: c.type === 'dm' ? (c.members.find(m => m.user_id !== me.id)?.user_id || null) : null
+  };
   clearReply();
   $('stamp-panel').classList.add('hidden');
   cancelRecording();
@@ -344,7 +409,8 @@ async function openChat(c) {
   const box = $('messages');
   box.innerHTML = '';
   $('chat-title').textContent = cur.title;
-  $('chat-sub').textContent = c.type === 'room' ? '誰でも参加できるルーム' : c.type === 'group' ? `${c.members.length}人のグループ` : '';
+  $('chat-sub').textContent = 'メンバーを見る ›';
+  updateDmBlockBtn();
   $('chat-placeholder').classList.add('hidden');
   $('chat-view').classList.remove('hidden');
   renderChatLists();
@@ -356,6 +422,7 @@ async function openChat(c) {
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `chat_id=eq.${chatId}` }, p => upsertMessage(p.new))
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `chat_id=eq.${chatId}` }, p => upsertMessage(p.new))
     .subscribe();
+  refreshMembers();
 
   const { data, error } = await sb.from('messages').select('*')
     .eq('chat_id', chatId).order('created_at', { ascending: false }).limit(200);
@@ -382,8 +449,9 @@ function upsertMessage(m, silent = false) {
   const box = $('messages');
   const stick = autoStick;
   msgCache.set(m.id, m);
-  const el = renderMessage(m);
   const old = box.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+  if (m.sender_id !== me.id && blockedIds.has(m.sender_id)) { old?.remove(); return; } // ブロック中のユーザーの発言は表示しない
+  const el = renderMessage(m);
   if (old) {
     old.replaceWith(el);
   } else {
@@ -442,7 +510,7 @@ function renderMessage(m) {
     .map(([emoji, uids]) =>
       `<button class="react ${uids.includes(me.id) ? 'on' : ''}" data-emoji="${esc(emoji)}">${esc(emoji)} ${uids.length}</button>`).join('') : '';
 
-  const canDelete = mine || me.admin;
+  const canDelete = mine || canDeleteOthers();
   const actions = m.deleted ? '' : `
     <div class="actions">
       ${REACTIONS.map(e => `<button data-act="react" data-emoji="${e}">${e}</button>`).join('')}
@@ -505,7 +573,12 @@ async function toggleReaction(mid, emoji) {
 async function deleteMessage(mid) {
   if (!confirm('このメッセージを削除しますか？')) return;
   const { error } = await sb.rpc('delete_message', { mid });
-  if (error) { console.error(error); alert('削除できませんでした。'); }
+  if (error) {
+    console.error(error);
+    alert(/permission denied/i.test(error.message)
+      ? '他人のメッセージは削除できません。（削除できるのは本人とルーム管理者だけです）'
+      : '削除できませんでした。');
+  }
 }
 
 /* 返信 */
@@ -654,7 +727,7 @@ function cancelRecording() {
 }
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { $('lightbox').classList.add('hidden'); $('stamp-panel').classList.add('hidden'); }
+  if (e.key === 'Escape') { $('lightbox').classList.add('hidden'); $('stamp-panel').classList.add('hidden'); closeDrawer(); }
 });
 
 /* =========================================================
@@ -685,12 +758,13 @@ $('search-form').addEventListener('submit', async e => {
 
     box.innerHTML = users.map(u => {
       const isFriend = friends.some(f => f.id === u.id);
+      const isBlocked = blockedIds.has(u.id);
       return `
         <li class="result-item">
           <span class="avatar small">${initial(u.name)}</span>
           <span class="result-info"><strong>${esc(u.name)}</strong><small>ID：${esc(u.code)}</small></span>
-          <button class="btn ${isFriend ? 'ghost' : 'primary'}" data-uid="${esc(u.id)}" ${isFriend ? 'disabled' : ''}>
-            ${isFriend ? '追加済み' : '追加'}
+          <button class="btn ${isFriend || isBlocked ? 'ghost' : 'primary'}" data-uid="${esc(u.id)}" ${isFriend || isBlocked ? 'disabled' : ''}>
+            ${isBlocked ? 'ブロック中' : isFriend ? '追加済み' : '追加'}
           </button>
         </li>`;
     }).join('');
@@ -745,4 +819,187 @@ $('group-form').addEventListener('submit', async e => {
   await loadChats();
   const c = chats.find(x => x.id === chatId);
   if (c) openChat(c);
+});
+
+/* =========================================================
+   メンバー一覧・管理者の操作
+   ========================================================= */
+// 管理者：全体管理者（profiles.admin）、またはルーム/グループの作成者（created_by）
+// ※ created_by が NULL のルームは、全体管理者だけが管理者になる
+const isChatAdmin = () => !!cur && !!me && cur.type !== 'dm' && (me.admin || (!!cur.ownerId && cur.ownerId === me.id));
+const canDeleteOthers = () => !!me && (me.admin || (!!cur && cur.type !== 'dm' && !!cur.ownerId && cur.ownerId === me.id));
+const canManageRoom = () => isChatAdmin() && cur.type === 'room'; // ルーム名の変更・ルームの削除
+const canKick = () => isChatAdmin() && cur.type === 'group';      // キックはグループのみ
+const isAdminUser = u => u.admin === true || (!!cur && cur.type !== 'dm' && !!cur.ownerId && u.id === cur.ownerId);
+
+function closeChat() {
+  stopMessages();
+  closeDrawer();
+  cancelRecording();
+  clearReply();
+  cur = null; members = [];
+  $('messages').innerHTML = '';
+  $('chat-view').classList.add('hidden');
+  $('chat-placeholder').classList.remove('hidden');
+  $('layout').classList.remove('chat-open');
+  renderChatLists();
+}
+
+async function refreshMembers() {
+  if (!cur) return;
+  const chatId = cur.id;
+  const { data, error } = await sb.from('chat_members')
+    .select('user_id, profiles(id, code, name, admin)').eq('chat_id', chatId);
+  if (error || cur?.id !== chatId) return;
+  const list = data.map(r => r.profiles).filter(Boolean);
+  list.sort((a, b) => (isAdminUser(b) - isAdminUser(a)) || a.name.localeCompare(b.name, 'ja'));
+  members = list;
+  $('chat-sub').textContent = `メンバー ${list.length}人 ›`;
+  if (!$('member-drawer').classList.contains('hidden')) renderMemberDrawer();
+}
+
+function openDrawer() {
+  if (!cur) return;
+  $('member-drawer').classList.remove('hidden');
+  renderMemberDrawer();
+  refreshMembers();
+}
+function closeDrawer() { $('member-drawer').classList.add('hidden'); }
+
+function renderMemberDrawer() {
+  if (!cur) return;
+  const kickable = canKick();
+  $('drawer-title').textContent = cur.title;
+  $('drawer-count').textContent = `メンバー ${members.length}人`;
+  $('member-list').innerHTML = members.length
+    ? members.map(u => {
+        const isMe = u.id === me.id;
+        const blocked = blockedIds.has(u.id);
+        const actions = [];
+        if (!isMe) actions.push(`<button type="button" class="btn ghost" data-act="${blocked ? 'unblock' : 'block'}" data-uid="${esc(u.id)}">${blocked ? 'ブロック解除' : 'ブロック'}</button>`);
+        if (kickable && !isMe && u.id !== cur.ownerId) actions.push(`<button type="button" class="btn ghost danger-text" data-act="kick" data-uid="${esc(u.id)}">キック</button>`);
+        return `
+          <li class="member-row">
+            <span class="avatar small">${initial(u.name)}</span>
+            <span class="result-info">
+              <strong>${esc(u.name)}${isAdminUser(u) ? '<span class="badge admin">管理者</span>' : ''}${isMe ? '<span class="badge">自分</span>' : ''}</strong>
+              <small>ID：${esc(u.code)}</small>
+            </span>
+            <span class="member-actions">${actions.join('')}</span>
+          </li>`;
+      }).join('')
+    : '<li class="note pad">メンバーはまだいません。</li>';
+  $('drawer-admin').classList.toggle('hidden', !canManageRoom());
+}
+
+$('chat-head-text').addEventListener('click', openDrawer);
+$('drawer-close').addEventListener('click', closeDrawer);
+$('drawer-backdrop').addEventListener('click', closeDrawer);
+
+$('member-list').addEventListener('click', async e => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const u = members.find(x => x.id === b.dataset.uid);
+  if (!u) return;
+  if (b.dataset.act === 'block') await blockUser(u);
+  if (b.dataset.act === 'unblock') await unblockUser(u);
+  if (b.dataset.act === 'kick') await kickMember(u);
+});
+
+/* グループのキック：chat_members から外す（DBのポリシーで、作成者と全体管理者だけに制限） */
+async function kickMember(u) {
+  if (!canKick()) return;
+  if (!confirm(`${u.name} さんをこのグループから外しますか？`)) return;
+  const { data, error } = await sb.from('chat_members').delete()
+    .eq('chat_id', cur.id).eq('user_id', u.id).select();
+  if (error || !data?.length) { console.error(error); alert('メンバーを外せませんでした。'); return; }
+  refreshMembers();
+  reloadChatsSoon();
+}
+
+$('rename-room').addEventListener('click', async () => {
+  if (!canManageRoom()) return;
+  const name = prompt('新しいルーム名（20文字まで）', cur.title);
+  if (!name || !name.trim() || name.trim() === cur.title) return;
+  const { error } = await sb.rpc('rename_room', { cid: cur.id, room_name: name.trim().slice(0, 20) });
+  if (error) { console.error(error); alert('ルーム名を変更できませんでした。'); return; }
+  await loadChats();
+});
+
+$('delete-room').addEventListener('click', async () => {
+  if (!canManageRoom()) return;
+  if (!confirm(`ルーム「${cur.title}」を削除しますか？\nメッセージもすべて消え、元に戻せません。`)) return;
+  const { error } = await sb.rpc('delete_room', { cid: cur.id });
+  if (error) { console.error(error); alert('ルームを削除できませんでした。'); return; }
+  closeChat();
+  await loadChats();
+});
+
+/* =========================================================
+   ブロック（自分側の表示制御のみ）
+   ========================================================= */
+async function blockUser(u) {
+  if (!u || u.id === me.id) return;
+  if (!confirm(`${u.name} さんをブロックしますか？\n・この人の発言が、あなたの画面に表示されなくなります\n・この人とのDMは一覧に表示されなくなります\n（相手には通知されません。解除は「友達追加」タブの「ブロック中のユーザー」から）`)) return;
+  const { error } = await sb.from('blocks').insert({ blocker_id: me.id, blocked_id: u.id });
+  if (error) { console.error(error); alert('ブロックできませんでした。'); return; }
+  await afterBlockChange();
+}
+
+async function unblockUser(u) {
+  if (!u) return;
+  const { error } = await sb.from('blocks').delete().eq('blocker_id', me.id).eq('blocked_id', u.id);
+  if (error) { console.error(error); alert('ブロックを解除できませんでした。'); return; }
+  await afterBlockChange();
+}
+
+async function afterBlockChange() {
+  await loadBlocks();
+  if (cur?.type === 'dm' && blockedIds.has(cur.otherId)) {
+    closeChat(); // ブロックしたDMは一覧から消えるので、開いていたら閉じる
+  } else {
+    renderChatLists();
+    if (cur) rerenderMessages();
+    updateDmBlockBtn();
+    if (!$('member-drawer').classList.contains('hidden')) renderMemberDrawer();
+  }
+}
+
+/* DM画面のヘッダーのブロックボタン */
+function updateDmBlockBtn() {
+  const show = !!cur && cur.type === 'dm' && !!cur.otherId;
+  $('dm-block-btn').classList.toggle('hidden', !show);
+  if (show) $('dm-block-btn').textContent = blockedIds.has(cur.otherId) ? 'ブロック解除' : 'ブロック';
+}
+$('dm-block-btn').addEventListener('click', () => {
+  if (!cur?.otherId) return;
+  const u = { id: cur.otherId, name: cur.title };
+  if (blockedIds.has(u.id)) unblockUser(u); else blockUser(u);
+});
+
+/* 表示中のメッセージを、ブロック状態に合わせて描き直す */
+function rerenderMessages() {
+  const box = $('messages');
+  box.innerHTML = '';
+  [...msgCache.values()]
+    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+    .forEach(m => upsertMessage(m, true));
+  box.scrollTop = box.scrollHeight;
+}
+
+/* ブロック中のユーザー一覧（解除はここから） */
+function renderBlockList() {
+  $('block-list').innerHTML = blocks.length
+    ? blocks.map(u => `
+        <li class="result-item">
+          <span class="avatar small">${initial(u.name)}</span>
+          <span class="result-info"><strong>${esc(u.name)}</strong><small>ID：${esc(u.code)}</small></span>
+          <button type="button" class="btn ghost" data-uid="${esc(u.id)}">解除</button>
+        </li>`).join('')
+    : '<li class="note">ブロック中のユーザーはいません。</li>';
+}
+
+$('block-list').addEventListener('click', e => {
+  const b = e.target.closest('button[data-uid]');
+  if (b) unblockUser(blocks.find(x => x.id === b.dataset.uid));
 });

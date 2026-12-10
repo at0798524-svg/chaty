@@ -78,11 +78,15 @@
 
       <!-- チャット一覧 -->
       <div id="side-chats" class="side-body">
-        <div class="side-title"><span>ルーム</span><button id="add-room" class="icon-btn small" title="ルームを作成">＋</button></div>
+        <div class="search-box">
+          <input id="chat-search" type="search" placeholder="トークを検索（名前・最後のメッセージ）" autocomplete="off">
+        </div>
+        <div id="room-title" class="side-title"><span>ルーム</span><button id="add-room" class="icon-btn small" title="ルームを作成">＋</button></div>
         <ul id="room-list" class="chat-list"></ul>
-        <div class="side-title"><span>トーク</span></div>
+        <div id="talk-title" class="side-title"><span>トーク</span></div>
         <ul id="chat-list" class="chat-list"></ul>
         <p id="chat-empty" class="note pad hidden">まだトークがありません。「友達追加」から友達を追加しましょう。</p>
+        <p id="search-empty" class="note pad hidden">該当するトークがありません。</p>
       </div>
 
       <!-- 友達追加・グループ作成 -->
@@ -107,6 +111,11 @@
             <button class="btn primary" type="submit">グループを作成</button>
           </form>
         </div>
+
+        <div class="panel">
+          <h2>ブロック中のユーザー</h2>
+          <ul id="block-list" class="result-list"></ul>
+        </div>
       </div>
     </aside>
 
@@ -117,10 +126,11 @@
       <div id="chat-view" class="chat-view hidden">
         <header class="chat-head">
           <button id="back-btn" class="icon-btn mobile-only" title="戻る">←</button>
-          <div class="chat-head-text">
+          <div class="chat-head-text" id="chat-head-text" title="メンバー一覧を見る">
             <div id="chat-title" class="chat-title"></div>
             <small id="chat-sub" class="muted"></small>
           </div>
+          <button type="button" id="dm-block-btn" class="btn ghost hidden">ブロック</button>
         </header>
 
         <div id="messages" class="messages"></div>
@@ -151,6 +161,26 @@
     </section>
   </div>
 </section>
+
+<!-- ===== メンバー一覧 ===== -->
+<div id="member-drawer" class="drawer hidden">
+  <div class="drawer-backdrop" id="drawer-backdrop"></div>
+  <aside class="drawer-panel" role="dialog" aria-label="メンバー一覧">
+    <header class="drawer-head">
+      <div class="drawer-head-text">
+        <div id="drawer-title" class="drawer-title"></div>
+        <small id="drawer-count" class="muted"></small>
+      </div>
+      <button type="button" id="drawer-close" class="icon-btn" title="閉じる">✕</button>
+    </header>
+    <ul id="member-list" class="member-rows"></ul>
+    <div id="drawer-admin" class="drawer-admin hidden">
+      <span class="small-label">管理者メニュー</span>
+      <button type="button" id="rename-room" class="btn ghost">ルーム名を変更</button>
+      <button type="button" id="delete-room" class="btn ghost danger-text">ルームを削除</button>
+    </div>
+  </aside>
+</div>
 
 <div id="lightbox" class="lightbox hidden"><img id="lightbox-img" alt="拡大画像"></div>
 
